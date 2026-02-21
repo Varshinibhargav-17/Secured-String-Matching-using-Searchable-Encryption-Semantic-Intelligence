@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 import uuid
 import numpy as np
@@ -18,16 +18,23 @@ from embeddings import (
 
 from database import engine, SessionLocal
 from models import Base, Document
-
+from fastapi.middleware.cors import CORSMiddleware
 
 # Create tables
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI()
 
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # temporary for development
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 MASTER_PASSWORD = "password123"
 KEY = derive_key(MASTER_PASSWORD)
-
 
 # -----------------------------
 # Request Models
@@ -36,10 +43,8 @@ KEY = derive_key(MASTER_PASSWORD)
 class UploadRequest(BaseModel):
     content: str
 
-
 class SearchRequest(BaseModel):
     query: str
-
 
 # -----------------------------
 # Upload Endpoint (DB Version)
@@ -47,6 +52,14 @@ class SearchRequest(BaseModel):
 
 @app.post("/upload")
 def upload_document(request: UploadRequest):
+
+    # ✅ Validation added
+    if not request.content or request.content.strip() == "":
+        raise HTTPException(
+            status_code=400,
+            detail="Document content cannot be empty"
+        )
+
     db = SessionLocal()
 
     doc_id = str(uuid.uuid4())
@@ -80,6 +93,14 @@ def upload_document(request: UploadRequest):
 
 @app.post("/search")
 def search_documents(request: SearchRequest):
+
+    # ✅ Validation added
+    if not request.query or request.query.strip() == "":
+        raise HTTPException(
+            status_code=400,
+            detail="Search query cannot be empty"
+        )
+
     db = SessionLocal()
 
     query_embedding = get_embedding(request.query)
