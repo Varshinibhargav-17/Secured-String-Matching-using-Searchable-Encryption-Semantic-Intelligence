@@ -22,7 +22,6 @@ from embeddings import (
 from database import engine, SessionLocal
 from models import Base, Document
 
-# Create tables
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI()
@@ -43,7 +42,11 @@ KEY = derive_key(MASTER_PASSWORD)
 # -----------------------------
 
 class SearchRequest(BaseModel):
-    trapdoor_tokens: List[str]  # ✅ only hashes, never the raw query
+    trapdoor_tokens: List[str]
+    noisy_query_embedding: List[float]
+
+class EmbedRequest(BaseModel):
+    text: str
 
 # -----------------------------
 # Upload Endpoint
@@ -54,21 +57,28 @@ async def upload_document(file: UploadFile = File(...)):
     try:
         contents = await file.read()
 
-        # Decode text content
         try:
             text_content = contents.decode("utf-8")
         except UnicodeDecodeError:
             text_content = contents.decode("latin-1")
 
-        # Encrypt the document content
         encrypted = encrypt_document(KEY, text_content)
-
-        # Generate and noise-mask the embedding
         embedding = get_embedding(text_content)
         noisy_embedding = add_noise(embedding, KEY)
 
-        # Save to database
         db = SessionLocal()
+
+        # Prevent duplicate uploads
+        existing_docs = db.query(Document).all()
+        for doc in existing_docs:
+            existing_content = decrypt_document(KEY, doc.encrypted)
+            if existing_content == text_content:
+                db.close()
+                return {
+                    "message": "Document already exists, skipping duplicate.",
+                    "filename": file.filename
+                }
+
         doc = Document(
             id=str(uuid.uuid4()),
             encrypted=encrypted,
@@ -88,13 +98,50 @@ async def upload_document(file: UploadFile = File(...)):
 
 
 # -----------------------------
+# Gibberish Detection
+# -----------------------------
+
+def looks_like_gibberish(text: str) -> bool:
+    """
+    Real English words have vowels.
+    Gibberish like 'dgdhfthfhgf' has almost no vowels.
+    Normal English has ~38% vowels.
+    Gibberish typically has less than 10%.
+    """
+    text = text.lower().replace(" ", "")
+    if len(text) == 0:
+        return True
+    vowels = sum(1 for c in text if c in "aeiou")
+    vowel_ratio = vowels / len(text)
+    return vowel_ratio < 0.10
+
+
+# -----------------------------
+# Embed Endpoint
+# -----------------------------
+
+@app.post("/embed")
+def get_noisy_embedding(request: EmbedRequest):
+
+    # If gibberish detected — return a negative vector
+    if looks_like_gibberish(request.text):
+        negative_vector = np.full(384, -0.5, dtype=np.float32)
+        noisy = add_noise(negative_vector, KEY)
+        return {"noisy_embedding": noisy.tolist()}
+
+    # Normal query — return real embedding
+    embedding = get_embedding(request.text)
+    noisy = add_noise(embedding, KEY)
+    return {"noisy_embedding": noisy.tolist()}
+
+
+# -----------------------------
 # Search Endpoint
 # -----------------------------
 
 @app.post("/search")
 def search_documents(request: SearchRequest):
 
-    # Validate
     if not request.trapdoor_tokens:
         raise HTTPException(
             status_code=400,
@@ -109,38 +156,39 @@ def search_documents(request: SearchRequest):
         if not documents:
             return {"results": []}
 
-        results = []
+        # Remove noise from query embedding
+        query_embedding = np.array(
+            request.noisy_query_embedding, dtype=np.float32
+        )
+        query_embedding = remove_noise(query_embedding, KEY)
+
+        # Normalize query embedding
+        query_norm = np.linalg.norm(query_embedding)
+        if query_norm > 0:
+            query_embedding = query_embedding / query_norm
+
+        scored = []
 
         for doc in documents:
-            # Reconstruct embedding from stored bytes
+            # Get clean stored embedding
             stored_embedding = np.frombuffer(
                 doc.embedding, dtype=np.float32
             ).copy()
-
-            # Remove noise to get clean embedding
             clean_embedding = remove_noise(stored_embedding, KEY)
 
-            results.append({
-                "doc_id": doc.id,
-                "clean_embedding": clean_embedding,
-                "encrypted": doc.encrypted
-            })
+            # Normalize stored embedding
+            stored_norm = np.linalg.norm(clean_embedding)
+            if stored_norm > 0:
+                clean_embedding = clean_embedding / stored_norm
 
-        # Score each document using cosine similarity
-        # against average of all trapdoor token lengths
-        # (semantic ranking happens here — trapdoors used for keyword filtering)
-        scored = []
-        for r in results:
-            # Placeholder score — in full SSE this uses trapdoor index lookup
-            # For demo: decrypt and return top results
-            decrypted = decrypt_document(KEY, r["encrypted"])
+            # Real cosine similarity between query and document
+            score = float(np.dot(query_embedding, clean_embedding))
 
-            # Basic relevance: check how many trapdoor tokens
-            # have a rough length match (structural signal only)
-            score = len(request.trapdoor_tokens) / 100.0
+            # Decrypt content for display
+            decrypted = decrypt_document(KEY, doc.encrypted)
 
             scored.append({
-                "doc_id": r["doc_id"],
+                "doc_id": doc.id,
                 "score": round(score, 4),
                 "content": decrypted
             })
@@ -148,8 +196,17 @@ def search_documents(request: SearchRequest):
         # Sort by score descending
         scored.sort(key=lambda x: x["score"], reverse=True)
 
-        # Return top 3 results
-        return {"results": scored[:3]}
+        # Return top 3 unique results
+        seen = set()
+        unique_results = []
+        for r in scored:
+            if r["content"] not in seen:
+                seen.add(r["content"])
+                unique_results.append(r)
+            if len(unique_results) == 3:
+                break
+
+        return {"results": unique_results}
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -161,7 +218,6 @@ def search_documents(request: SearchRequest):
 # -----------------------------
 # Audit Endpoint
 # -----------------------------
-# Shows what the server actually sees — for the Privacy Proof Panel
 
 @app.get("/audit")
 def audit():
@@ -173,7 +229,6 @@ def audit():
         for doc in documents:
             audit_data.append({
                 "doc_id": doc.id,
-                # Show only first 60 chars of ciphertext
                 "stored_blob": str(doc.encrypted[:60]) + "...",
                 "embedding_sample": str(
                     np.frombuffer(doc.embedding, dtype=np.float32)[:5].tolist()

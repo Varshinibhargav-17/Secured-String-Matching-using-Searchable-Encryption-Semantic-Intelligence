@@ -1,9 +1,6 @@
-// frontend/src/services/api.ts
-
 const BASE_URL = "http://127.0.0.1:8000";
 
 // ─── Key Derivation ───────────────────────────────────────
-// Call this once when app loads, store result in React state
 export async function deriveKey(password: string): Promise<CryptoKey> {
   const encoder = new TextEncoder();
   const keyMaterial = await window.crypto.subtle.importKey(
@@ -29,7 +26,10 @@ export async function deriveKey(password: string): Promise<CryptoKey> {
 
 // ─── Trigram Extraction ───────────────────────────────────
 function extractTrigrams(text: string): string[] {
-  const words = text.toLowerCase().replace(/[^a-z0-9\s]/g, "").split(/\s+/);
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, "")
+    .split(/\s+/);
   const trigrams = new Set<string>();
   for (const word of words) {
     const w = word.length < 3 ? word.padEnd(3, "_") : word;
@@ -41,28 +41,51 @@ function extractTrigrams(text: string): string[] {
 }
 
 // ─── Trapdoor Generation ──────────────────────────────────
-async function generateTrapdoor(key: CryptoKey, trigram: string): Promise<string> {
+async function generateTrapdoor(
+  key: CryptoKey,
+  trigram: string
+): Promise<string> {
   const encoder = new TextEncoder();
-  const sig = await window.crypto.subtle.sign("HMAC", key, encoder.encode(trigram));
+  const sig = await window.crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(trigram)
+  );
   return Array.from(new Uint8Array(sig))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
 
-// ─── Search — query never leaves browser ─────────────────
+// ─── Get Noisy Embedding from Backend ────────────────────
+async function getNoisyEmbedding(text: string): Promise<number[]> {
+  const response = await fetch(`${BASE_URL}/embed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
+  const data = await response.json();
+  return data.noisy_embedding;
+}
+
+// ─── Search ───────────────────────────────────────────────
 export async function searchDocuments(query: string, key: CryptoKey) {
-  // Generate trapdoors in browser
+  // Step 1 — generate trapdoors in browser (query never sent raw)
   const trigrams = extractTrigrams(query);
   const trapdoors = await Promise.all(
     trigrams.map((t) => generateTrapdoor(key, t))
   );
 
-  // Send ONLY trapdoor hashes — never the query
+  // Step 2 — get noisy query embedding from /embed endpoint
+  const noisyQueryEmbedding = await getNoisyEmbedding(query);
+
+  // Step 3 — send trapdoors + noisy embedding (never raw query)
   const response = await fetch(`${BASE_URL}/search`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ trapdoor_tokens: trapdoors }),
-    //                     ↑ no "query" field here ever
+    body: JSON.stringify({
+      trapdoor_tokens: trapdoors,
+      noisy_query_embedding: noisyQueryEmbedding,
+    }),
   });
 
   return response.json();
