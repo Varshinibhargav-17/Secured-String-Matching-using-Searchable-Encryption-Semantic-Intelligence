@@ -1,65 +1,54 @@
 import { useState } from "react";
+import { uploadDocument } from "../services/api";
 
 const UploadCard = () => {
-  const [content, setContent] = useState<string>("");
-  const [message, setMessage] = useState<string>("");
+  const [file, setFile] = useState<File | null>(null);
+  const [message, setMessage] = useState("");
 
-  const handleUpload = async (e: React.FormEvent) => {
-    e.preventDefault(); // prevents multiple submissions
-
-    // 🛑 Frontend validation
-    if (!content.trim()) {
-      setMessage("Please enter document content before uploading.");
+  const handleUpload = async () => {
+    if (!file) {
+      setMessage("Please select a document before uploading.");
       return;
     }
-
     try {
-      const response = await fetch("http://127.0.0.1:8000/upload", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ content }),
-      });
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        setMessage(data.detail || "Upload failed.");
-        return;
-      }
-
-      setMessage(data.message);
-      setContent(""); // clear input after success
-
-    } catch (error) {
-      setMessage("Server error. Please try again.");
+      await uploadDocument(file);
+      setMessage("Document encrypted and stored successfully.");
+    } catch {
+      setMessage("Upload failed. Please try again.");
     }
   };
 
   return (
-    <div className="bg-white shadow-md rounded-lg p-6">
+    <div className="bg-white shadow-2xl rounded-2xl p-8">
       <h2 className="text-xl font-semibold mb-4">Upload Document</h2>
 
-      <form onSubmit={handleUpload}>
-        <textarea
-          className="w-full border rounded p-2 mb-4"
-          rows={4}
-          placeholder="Enter document text..."
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
+      <div className="border-2 border-dashed border-gray-300 rounded-xl 
+                      p-6 hover:border-black transition">
+        <input
+          type="file"
+          accept=".pdf,.docx,.txt"
+          onChange={(e) => {
+            if (e.target.files) setFile(e.target.files[0]);
+          }}
+          className="block w-full text-sm text-gray-600
+            file:mr-4 file:py-2 file:px-6
+            file:rounded-lg file:border-0
+            file:text-sm file:font-medium
+            file:bg-black file:text-white
+            hover:file:bg-gray-800 cursor-pointer"
         />
+      </div>
 
-        <button
-          type="submit"
-          className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700"
-        >
-          Upload
-        </button>
-      </form>
+      <button
+        onClick={handleUpload}
+        className="w-full mt-5 bg-black text-white py-3 rounded-xl 
+                   font-medium hover:bg-gray-900 transition"
+      >
+        Upload Document
+      </button>
 
       {message && (
-        <p className="mt-3 text-sm text-gray-700">{message}</p>
+        <p className="text-center text-gray-600 text-sm mt-4">{message}</p>
       )}
     </div>
   );
